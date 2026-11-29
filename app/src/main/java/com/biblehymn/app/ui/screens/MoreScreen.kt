@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,7 +40,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
@@ -182,7 +186,7 @@ fun MoreScreen(
                     MoreSection.WORSHIP_DOCS -> WorshipDocsView(vm = vm)
                     MoreSection.DICTIONARY -> DictionaryView(vm = vm)
                     MoreSection.SETTINGS -> SettingsView(vm = vm)
-                    MoreSection.APP_INFO -> AppInfoView()
+                    MoreSection.APP_INFO -> AppInfoView(vm = vm)
                 }
             }
         }
@@ -500,8 +504,14 @@ private fun SettingsView(vm: MainViewModel) {
 }
 
 @Composable
-private fun AppInfoView() {
+private fun AppInfoView(vm: MainViewModel) {
     val context = LocalContext.current
+    val updateInfo by vm.updateInfo.collectAsState()
+    val isChecking by vm.isCheckingUpdate.collectAsState()
+    val isDownloading by vm.isDownloadingUpdate.collectAsState()
+    val downloadProgress by vm.downloadProgress.collectAsState()
+    val statusMsg by vm.updateStatusMessage.collectAsState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -515,23 +525,60 @@ private fun AppInfoView() {
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "성경찬송",
+                    text = "성경찬송 (Bible&Hymn)",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "버전 v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    text = "현재 버전: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "성경 5개 역본(개역개정·개역한글·NIV·일어·중국어), 새찬송가 645곡(악보·가사), 교독문, 예배문서, 성경사전을 오프라인으로 제공합니다.",
+                    text = "성경 5개 역본(개역개정·개역한글·NIV·일어·중국어), 새찬송가 645곡(고화질 악보·MIDI 반주), 교독문, 예배문서, 성경사전을 오프라인으로 제공합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.checkForUpdates(silent = false) },
+                        enabled = !isChecking && !isDownloading
+                    ) {
+                        Icon(Icons.Default.SystemUpdate, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isChecking) "확인 중..." else "업데이트 확인")
+                    }
+                    if (updateInfo != null) {
+                        Button(
+                            onClick = { vm.startApkUpdate() },
+                            enabled = !isDownloading
+                        ) {
+                            Text(if (isDownloading) "다운로드 중..." else "v${updateInfo!!.latestVersion} 업데이트")
+                        }
+                    }
+                }
+
+                if (isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { downloadProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "다운로드 진행률: ${(downloadProgress * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                } else if (!statusMsg.isNullOrBlank()) {
+                    Text(
+                        text = statusMsg!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
@@ -543,7 +590,7 @@ private fun AppInfoView() {
         ) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "제작자 정보",
+                    text = "제작자 · 저장소 정보",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -576,6 +623,26 @@ private fun AppInfoView() {
                     }
                     Text(
                         text = "kbwook@gmail.com",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val intent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://github.com/${BuildConfig.GITHUB_REPO}")
+                            )
+                            runCatching { context.startActivity(intent) }
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("GitHub", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = BuildConfig.GITHUB_REPO,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary

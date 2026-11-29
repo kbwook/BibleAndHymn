@@ -20,6 +20,9 @@ import com.biblehymn.app.data.model.Verse
 import com.biblehymn.app.data.model.VerseSearchResult
 import com.biblehymn.app.data.model.Versicle
 import com.biblehymn.app.data.model.WorshipDoc
+import com.biblehymn.app.update.AppUpdater
+import com.biblehymn.app.update.UpdateCheckResult
+import com.biblehymn.app.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -60,6 +63,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
+
+    // App Update State
+    private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
+    val updateInfo: StateFlow<UpdateInfo?> = _updateInfo.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _isDownloadingUpdate = MutableStateFlow(false)
+    val isDownloadingUpdate: StateFlow<Boolean> = _isDownloadingUpdate.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow(0f)
+    val downloadProgress: StateFlow<Float> = _downloadProgress.asStateFlow()
+
+    private val _updateStatusMessage = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
 
     // Pending sub-section request when jumping from Home to More (e.g. Library, Versicle, Worship, Dictionary)
     private val _pendingMoreSection = MutableStateFlow<String?>(null)
@@ -177,6 +199,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshUserDataInternal()
             }
             _isDbReady.value = true
+            // 앱 시작 시 백그라운드 자동 업데이트 확인
+            checkForUpdates(silent = true)
         }
     }
 
@@ -346,4 +370,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setInvertScoreInDark(inv: Boolean) = viewModelScope.launch { prefs.updateInvertScoreInDark(inv) }
     fun setKeepScreenOn(keep: Boolean) = viewModelScope.launch { prefs.updateKeepScreenOn(keep) }
     fun setHymnShowScore(show: Boolean) = viewModelScope.launch { prefs.updateHymnShowScore(show) }
+
+    // --- GitHub App Update ---
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_isCheckingUpdate.value || _isDownloadingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            if (!silent) _updateStatusMessage.value = "최신 버전을 확인하는 중..."
+            when (val res = AppUpdater.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateInfo.value = res.info
+                    _updateStatusMessage.value = "새 버전 v${res.info.latestVersion}이(가) 있습니다."
+                    _showUpdateDialog.value = true
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateInfo.value = null
+                    if (!silent) _updateStatusMessage.value = "현재 최신 버전(v${res.currentVersion})입니다."
+                }
+                is UpdateCheckResult.Error -> {
+                    if (!silent) _updateStatusMessage.value = res.message
+                }
+            }
+            _isCheckingUpdate.value = false
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (!_isDownloadingUpdate.value) {
+            _showUpdateDialog.value = false
+        }
+    }
+
+    fun startApkUpdate() {
+        val info = _updateInfo.value ?: return
+        if (_isDownloadingUpdate.value) return
+        viewModelScope.launch {
+            _isDownloadingUpdate.value = true
+            _downloadProgress.value = 0f
+            _updateStatusMessage.value = "v${info.latestVersion} 다운로드 중..."
+            val result = AppUpdater.downloadApk(app, info.apkDownloadUrl) { p ->
+                _downloadProgress.value = p
+            }
+            _isDownloadingUpdate.value = false
+            result.onSuccess { apkFile ->
+                val launched = AppUpdater.installApk(app, apkFile)
+                if (launched) {
+                    _updateStatusMessage.value = "다운로드 완료 — 설치 화면을 실행했습니다."
+                    _showUpdateDialog.value = false
+                } else {
+                    _updateStatusMessage.value = "알 수 없는 앱 설치 권한을 허용한 뒤 다시 시도해 주세요."
+                }
+            }.onFailure { err ->
+                _updateStatusMessage.value = "다운로드 실패: ${err.localizedMessage ?: "오류 발생"}"
+            }
+        }
+    }
 }
