@@ -58,6 +58,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentTab = MutableStateFlow(MainTab.HOME)
     val currentTab: StateFlow<MainTab> = _currentTab.asStateFlow()
 
+    private val _isFullScreen = MutableStateFlow(false)
+    val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
+
     // Pending sub-section request when jumping from Home to More (e.g. Library, Versicle, Worship, Dictionary)
     private val _pendingMoreSection = MutableStateFlow<String?>(null)
     val pendingMoreSection: StateFlow<String?> = _pendingMoreSection.asStateFlow()
@@ -186,10 +189,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: MainTab) {
+        if (tab != MainTab.HYMN) {
+            _isFullScreen.value = false
+        }
         _currentTab.value = tab
         viewModelScope.launch {
             prefs.updateLastTab(tab.name)
         }
+    }
+
+    fun setFullScreen(full: Boolean) {
+        _isFullScreen.value = full
     }
 
     fun openMoreSection(sectionKey: String) {

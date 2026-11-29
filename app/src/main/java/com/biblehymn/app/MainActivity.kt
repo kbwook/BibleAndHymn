@@ -12,6 +12,9 @@ import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.biblehymn.app.data.model.AppThemeMode
 import com.biblehymn.app.ui.MainScreen
 import com.biblehymn.app.ui.MainViewModel
@@ -28,7 +31,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsState()
+            val isFullScreen by viewModel.isFullScreen.collectAsState()
             val windowSizeClass = calculateWindowSizeClass(this)
+
+            LaunchedEffect(isFullScreen) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (isFullScreen) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
 
             LaunchedEffect(settings.keepScreenOn) {
                 if (settings.keepScreenOn) {

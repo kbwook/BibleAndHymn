@@ -58,6 +58,7 @@ fun MainScreen(
 ) {
     val isDbReady by vm.isDbReady.collectAsState()
     val currentTab by vm.currentTab.collectAsState()
+    val isFullScreen by vm.isFullScreen.collectAsState()
 
     val useNavRail = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
     val isWideScreen = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
@@ -73,6 +74,13 @@ fun MainScreen(
                     Spacer(Modifier.height(16.dp))
                     Text("성경 · 찬송가 데이터를 준비하는 중...", style = MaterialTheme.typography.bodyMedium)
                 }
+            }
+            return@Surface
+        }
+
+        if (isFullScreen && currentTab == MainTab.HYMN) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                HymnScreen(vm = vm, isWideScreen = isWideScreen)
             }
             return@Surface
         }

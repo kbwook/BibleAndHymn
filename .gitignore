@@ -11,5 +11,5 @@
 .cxx
 scripts/_tmp
 keystore/
-release/
 ref/
+res/

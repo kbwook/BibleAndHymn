@@ -1,8 +1,12 @@
 package com.biblehymn.app.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import android.util.LruCache
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,11 +47,14 @@ import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dialpad
-import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -54,9 +62,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -70,6 +80,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -84,6 +95,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -102,11 +114,12 @@ import com.biblehymn.app.data.model.HymnTheme
 import com.biblehymn.app.data.model.HymnType
 import com.biblehymn.app.ui.MainViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private object ScoreBitmapCache {
-    private val cache = object : LruCache<Int, Bitmap>(16) {}
+    private val cache = object : LruCache<Int, Bitmap>(12) {}
     fun get(num: Int): Bitmap? = cache.get(num)
     fun put(num: Int, bmp: Bitmap) { cache.put(num, bmp) }
 }
@@ -134,6 +147,7 @@ fun HymnScreen(
     vm: MainViewModel,
     isWideScreen: Boolean
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by vm.settings.collectAsState()
     val hymnNumber by vm.currentHymnNumber.collectAsState()
@@ -153,6 +167,92 @@ fun HymnScreen(
     }
     val pagerState = rememberPagerState(initialPage = initialIdx, pageCount = { currentList.size })
 
+    // MIDI 반주 재생 상태
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isPaused by remember { mutableStateOf(false) }
+    var playingHymnNum by remember { mutableIntStateOf(-1) }
+    var playProgress by remember { mutableFloatStateOf(0f) }
+    var playPosMs by remember { mutableIntStateOf(0) }
+    var playDurMs by remember { mutableIntStateOf(0) }
+
+    fun stopMidi() {
+        runCatching {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        mediaPlayer = null
+        isPlaying = false
+        isPaused = false
+        playingHymnNum = -1
+        playProgress = 0f
+        playPosMs = 0
+        playDurMs = 0
+    }
+
+    fun togglePlayMidi(number: Int) {
+        if (playingHymnNum == number && mediaPlayer != null) {
+            val mp = mediaPlayer!!
+            if (mp.isPlaying) {
+                mp.pause()
+                isPlaying = false
+                isPaused = true
+            } else {
+                mp.start()
+                isPlaying = true
+                isPaused = false
+            }
+            return
+        }
+        stopMidi()
+        val midiPath = "hymn_midi/%03d.mid".format(number)
+        try {
+            val afd = context.assets.openFd(midiPath)
+            val mp = MediaPlayer().apply {
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                prepare()
+                setOnCompletionListener {
+                    stopMidi()
+                }
+                start()
+            }
+            mediaPlayer = mp
+            playingHymnNum = number
+            isPlaying = true
+            isPaused = false
+            playDurMs = mp.duration.coerceAtLeast(1)
+            playPosMs = 0
+            playProgress = 0f
+        } catch (_: Exception) {
+            Toast.makeText(context, "반주 음원을 재생할 수 없습니다.", Toast.LENGTH_SHORT).show()
+            stopMidi()
+        }
+    }
+
+    // 진행률 업데이트 루프
+    LaunchedEffect(isPlaying, mediaPlayer) {
+        while (isPlaying && mediaPlayer != null) {
+            runCatching {
+                val mp = mediaPlayer ?: return@runCatching
+                if (mp.isPlaying) {
+                    val dur = mp.duration.coerceAtLeast(1)
+                    val pos = mp.currentPosition.coerceIn(0, dur)
+                    playDurMs = dur
+                    playPosMs = pos
+                    playProgress = pos.toFloat() / dur.toFloat()
+                }
+            }
+            delay(300)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopMidi() }
+    }
+
     LaunchedEffect(hymnNumber, currentList.size) {
         val targetIdx = (hymnNumber - 1).coerceIn(0, currentList.lastIndex)
         if (pagerState.currentPage != targetIdx) {
@@ -163,6 +263,7 @@ fun HymnScreen(
     LaunchedEffect(pagerState.currentPage) {
         val h = currentList.getOrNull(pagerState.currentPage)
         if (h != null && h.number != hymnNumber) {
+            stopMidi()
             vm.navigateToHymn(h.number, switchTab = false)
         }
     }
@@ -173,68 +274,126 @@ fun HymnScreen(
     var showNumberPad by remember { mutableStateOf(false) }
     var showIndexSheet by remember { mutableStateOf(false) }
     var isZoomedIn by remember { mutableStateOf(false) }
+    val isFullScreen by vm.isFullScreen.collectAsState()
+
+    BackHandler(enabled = isFullScreen) {
+        vm.setFullScreen(false)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                titleContentColor = MaterialTheme.colorScheme.onSurface
-            ),
-            title = {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showNumberPad = true }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "새찬송가 ${currentHymn.number}장",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = currentHymn.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            },
-            actions = {
-                IconButton(onClick = { showNumberPad = true }) {
-                    Icon(Icons.Default.Dialpad, contentDescription = "번호로 찾기")
-                }
-                IconButton(onClick = { showIndexSheet = true }) {
-                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = "찬송가 색인/주제")
-                }
-                AssistChip(
-                    onClick = { vm.setHymnShowScore(!settings.hymnShowScore) },
-                    label = { Text(if (settings.hymnShowScore) "가사" else "악보") },
-                    leadingIcon = {
+        // 일반 모드에서만 상단 앱바 및 반주 미니 컨트롤 표시 (전체화면에서는 악보만 100% 출력)
+        if (!isFullScreen) {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                navigationIcon = {
+                    IconButton(onClick = { togglePlayMidi(currentHymn.number) }) {
                         Icon(
-                            if (settings.hymnShowScore) Icons.Default.Lyrics else Icons.Default.MusicNote,
-                            null,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = if (isPlaying && playingHymnNum == currentHymn.number) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "반주 일시정지" else "반주 재생",
+                            tint = if (isPlaying && playingHymnNum == currentHymn.number) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
-                    },
-                    modifier = Modifier.padding(end = 2.dp)
-                )
-                IconButton(onClick = {
-                    vm.toggleHymnBookmark(currentHymn.number, currentHymn.title)
-                }) {
-                    Icon(
-                        imageVector = if (isBookmarked) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = "즐겨찾기",
-                        tint = if (isBookmarked) Color(0xFFE0A800) else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    }
+                },
+                title = {
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showNumberPad = true }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${currentHymn.number}장",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = currentHymn.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showNumberPad = true }) {
+                        Icon(Icons.Default.Dialpad, contentDescription = "번호로 찾기")
+                    }
+                    IconButton(onClick = { showIndexSheet = true }) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "찬송가 색인/주제")
+                    }
+                    IconButton(onClick = { vm.setFullScreen(true) }) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = "전체화면"
+                        )
+                    }
+                    IconButton(onClick = {
+                        vm.toggleHymnBookmark(currentHymn.number, currentHymn.title)
+                    }) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = "즐겨찾기",
+                            tint = if (isBookmarked) Color(0xFFE0A800) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+            // 반주 재생 미니 컨트롤 바 (재생 중이거나 일시정지 중일 때 표시)
+            if (isPlaying || isPaused) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { togglePlayMidi(currentHymn.number) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "재생/일시정지",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "반주 ${if (isPlaying) "재생 중" else "일시정지"} (${formatTimeMs(playPosMs)} / ${formatTimeMs(playDurMs)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            IconButton(
+                                onClick = { stopMidi() },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = "반주 정지", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { playProgress },
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                        )
+                    }
                 }
             }
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+        }
 
-        // HorizontalPager for Left/Right Swipe between Hymns
+        // 좌우 스와이프 악보 페이저 (가사 탭 제거, 항상 악보 표시)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             HorizontalPager(
                 state = pagerState,
@@ -243,70 +402,82 @@ fun HymnScreen(
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val hymn = currentList[page]
-                if (settings.hymnShowScore) {
-                    HymnScoreViewer(
-                        hymnNumber = hymn.number,
-                        invertColors = settings.themeMode == AppThemeMode.DARK && settings.invertScoreInDark,
-                        onZoomChanged = { zoomed ->
-                            if (page == pagerState.currentPage) {
-                                isZoomedIn = zoomed
-                            }
-                        },
-                        onSwitchToLyrics = { vm.setHymnShowScore(false) }
-                    )
-                } else {
-                    HymnLyricsViewer(
-                        hymn = hymn,
-                        fontSizeSp = settings.fontSizeSp,
-                        lineHeightMult = settings.lineHeightMultiplier,
-                        isWideScreen = isWideScreen
-                    )
+                HymnScoreViewer(
+                    hymnNumber = hymn.number,
+                    invertColors = settings.themeMode == AppThemeMode.DARK && settings.invertScoreInDark,
+                    onZoomChanged = { zoomed ->
+                        if (page == pagerState.currentPage) {
+                            isZoomedIn = zoomed
+                        }
+                    }
+                )
+            }
+
+            // 전체화면 종료 플로팅 버튼
+            if (isFullScreen) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(14.dp)
+                ) {
+                    IconButton(onClick = { vm.setFullScreen(false) }) {
+                        Icon(
+                            imageVector = Icons.Default.FullscreenExit,
+                            contentDescription = "전체화면 종료",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
 
-        // Bottom Quick Bar: Prev / Number Jump / Next
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(
-                onClick = {
-                    if (pagerState.currentPage > 0) {
-                        isZoomedIn = false
-                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                    }
-                },
-                enabled = pagerState.currentPage > 0
+        // 하단 컨트롤 바 (전체화면에서는 숨김)
+        if (!isFullScreen) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("이전 장")
-            }
+                FilledTonalIconButton(
+                    onClick = {
+                        if (pagerState.currentPage > 0) {
+                            isZoomedIn = false
+                            stopMidi()
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                        }
+                    },
+                    enabled = pagerState.currentPage > 0,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "이전 장")
+                }
 
-            AssistChip(
-                onClick = { showNumberPad = true },
-                label = { Text("${currentHymn.number} / ${HymnType.NEW.maxNumber}장") },
-                leadingIcon = { Icon(Icons.Default.Dialpad, null, modifier = Modifier.size(15.dp)) }
-            )
+                AssistChip(
+                    onClick = { showNumberPad = true },
+                    label = { Text("${currentHymn.number} / ${HymnType.NEW.maxNumber}장") },
+                    leadingIcon = { Icon(Icons.Default.Dialpad, null, modifier = Modifier.size(15.dp)) }
+                )
 
-            TextButton(
-                onClick = {
-                    if (pagerState.currentPage < currentList.lastIndex) {
-                        isZoomedIn = false
-                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                    }
-                },
-                enabled = pagerState.currentPage < currentList.lastIndex
-            ) {
-                Text("다음 장")
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, modifier = Modifier.size(16.dp))
+                FilledTonalIconButton(
+                    onClick = {
+                        if (pagerState.currentPage < currentList.lastIndex) {
+                            isZoomedIn = false
+                            stopMidi()
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                        }
+                    },
+                    enabled = pagerState.currentPage < currentList.lastIndex,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "다음 장")
+                }
             }
         }
     }
@@ -318,6 +489,7 @@ fun HymnScreen(
             onConfirm = { num ->
                 showNumberPad = false
                 isZoomedIn = false
+                stopMidi()
                 vm.navigateToHymn(num, switchTab = false)
             }
         )
@@ -334,6 +506,7 @@ fun HymnScreen(
                 onSelect = { num ->
                     showIndexSheet = false
                     isZoomedIn = false
+                    stopMidi()
                     vm.navigateToHymn(num, switchTab = false)
                 }
             )
@@ -341,12 +514,35 @@ fun HymnScreen(
     }
 }
 
+private fun formatTimeMs(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val min = totalSec / 60
+    val sec = totalSec % 60
+    return "%d:%02d".format(min, sec)
+}
+
+private fun loadHymnBitmap(context: Context, hymnNumber: Int): Bitmap? {
+    val candidates = listOf(
+        "hymn_scores/%03d.jpg".format(hymnNumber),
+        "hymn_scores/%03d.gif".format(hymnNumber)
+    )
+    for (path in candidates) {
+        try {
+            val bytes = context.assets.open(path).use { it.readBytes() }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bmp != null) return bmp
+        } catch (_: Exception) {
+            // Try next candidate
+        }
+    }
+    return null
+}
+
 @Composable
 private fun HymnScoreViewer(
     hymnNumber: Int,
     invertColors: Boolean,
-    onZoomChanged: (Boolean) -> Unit,
-    onSwitchToLyrics: () -> Unit
+    onZoomChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val loadState by produceState<ScoreLoadState>(
@@ -359,18 +555,12 @@ private fun HymnScoreViewer(
             return@produceState
         }
         value = withContext(Dispatchers.IO) {
-            val filename = "hymn_scores/%03d.gif".format(hymnNumber)
-            try {
-                val bytes = context.assets.open(filename).use { it.readBytes() }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bmp != null) {
-                    ScoreBitmapCache.put(hymnNumber, bmp)
-                    ScoreLoadState.Loaded(bmp)
-                } else {
-                    ScoreLoadState.Error("악보 이미지를 디코딩할 수 없습니다.")
-                }
-            } catch (e: Exception) {
-                ScoreLoadState.Error("악보 파일을 열 수 없습니다: ${e.localizedMessage ?: ""}")
+            val bmp = loadHymnBitmap(context, hymnNumber)
+            if (bmp != null) {
+                ScoreBitmapCache.put(hymnNumber, bmp)
+                ScoreLoadState.Loaded(bmp)
+            } else {
+                ScoreLoadState.Error("악보 이미지를 불러올 수 없습니다.")
             }
         }
     }
@@ -382,7 +572,9 @@ private fun HymnScoreViewer(
         onZoomChanged(scale > 1.05f)
     }
 
-    val bg = if (invertColors) Color(0xFF121212) else Color.White
+    // 악보 이미지 배경(#FFFFFF, 반전 시 #000000)과 주변 배경색을 100% 동일하게 일치시켜 경계선 제거
+    val bg = if (invertColors) Color.Black else Color.White
+    val imageFilter = if (invertColors) InvertColorFilter else null
 
     Box(
         modifier = Modifier
@@ -433,7 +625,7 @@ private fun HymnScoreViewer(
                     bitmap = st.bitmap.asImageBitmap(),
                     contentDescription = "새찬송가 ${hymnNumber}장 악보",
                     contentScale = ContentScale.Fit,
-                    colorFilter = if (invertColors) InvertColorFilter else null,
+                    colorFilter = imageFilter,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(4.dp)
@@ -456,13 +648,7 @@ private fun HymnScoreViewer(
             }
             is ScoreLoadState.Error -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                        Text(st.message, color = if (invertColors) Color.White else Color.DarkGray)
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onSwitchToLyrics) {
-                            Text("가사로 보기")
-                        }
-                    }
+                    Text(st.message, color = if (invertColors) Color.White else Color.DarkGray)
                 }
             }
         }
@@ -475,46 +661,9 @@ private fun HymnScoreViewer(
                 },
                 label = { Text("${(scale * 100).toInt()}% · 화면 맞춤") },
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
                     .padding(12.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun HymnLyricsViewer(
-    hymn: Hymn,
-    fontSizeSp: Float,
-    lineHeightMult: Float,
-    isWideScreen: Boolean
-) {
-    val scroll = rememberScrollState()
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = if (isWideScreen) 780.dp else 640.dp)
-                .fillMaxSize()
-                .verticalScroll(scroll)
-                .padding(horizontal = 24.dp, vertical = 20.dp)
-        ) {
-            Text(
-                text = "${hymn.number}장. ${hymn.title}",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = hymn.lyrics,
-                fontSize = (fontSizeSp + 1f).sp,
-                lineHeight = ((fontSizeSp + 1f) * (lineHeightMult + 0.1f)).sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(32.dp))
         }
     }
 }
